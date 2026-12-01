@@ -8,7 +8,7 @@ import { sigmoide } from '@nucleo/matematica/funciones';
 import type { Confusion, Inferencia } from '@nucleo/motores/regresion-logistica';
 import { desglosar, type Trozo } from '@nucleo/motores/texto';
 import { CRITERIO, EVALUACION, EXPERIMENTOS, type Correo, type IdExperimento, VISITANTE } from '../datos/correos';
-import { MOMENTOS_P1 } from '../guion/p1';
+import { MOMENTOS_P1, type Paso } from '../guion/p1';
 import { type Accion, type Perilla, type Vista, puedeAvanzar } from './estado';
 
 export interface Dicho {
@@ -25,8 +25,9 @@ export interface Ui {
   historial: boolean;
   /** La baldosa del muro que se está mirando. */
   baldosa: number | null;
-  /** El paso que se ve en el teléfono: 0 correo, 1 máquina, 2 medida. */
-  pestana: number;
+  /** El paso del guion que se está viendo, y todos los del estado actual. */
+  paso: number;
+  pasos: Paso[];
   dicho: Dicho;
   dichos: Dicho[];
 }
@@ -36,11 +37,15 @@ export interface Manejadores {
   deshacer(): void;
   reiniciar(): void;
   irA(momento: number): void;
+  /** Avanza o retrocede un paso del guion. */
+  paso(delta: number): void;
   ui(cambio: Partial<Ui>): void;
 }
 
 const ISO = unsafeHTML(isotipo());
 const clase = (spam: boolean) => (spam ? 'SPAM' : 'NO SPAM');
+/** El visitante ya puede actuar: EVA terminó de explicar (último paso). */
+let ACTIVO = true;
 const tono = (x: number) => (x > 0 ? 'calido' : x < 0 ? 'frio' : 'neutro');
 
 // ------------------------------------------------------------------ el correo
@@ -59,7 +64,7 @@ function partes(c: Correo): { asunto: Trozo[]; linea: Trozo[] } {
 }
 
 function trozos(ts: Trozo[], v: Vista, on: Manejadores, procesado: boolean): TemplateResult[] {
-  const tachable = v.estado.momento === 4;
+  const tachable = v.estado.momento === 4 && ACTIVO;
   return ts.map((t) => {
     if (!procesado || t.palabra === null) return html`${t.texto}`;
     if (t.motivo !== 'usada') return html`<span class="pal descartada" title=${t.motivo === 'vacia' ? 'Palabra vacía: la máquina no la mira' : t.motivo === 'numero' ? 'Número: la máquina no lo mira' : t.motivo === 'repetida' ? 'Repetida: cuenta una sola vez' : 'Muy corta: la máquina no la mira'}>${t.texto}</span>`;
@@ -116,7 +121,7 @@ function izquierda(v: Vista, on: Manejadores) {
   const e = v.estado;
   const n = e.etiquetas.length;
   if (e.momento <= 2) {
-    const puedeEtiquetar = v.correo && (e.momento === 2 || n === 0);
+    const puedeEtiquetar = ACTIVO && v.correo && (e.momento === 2 || n === 0);
     return html`
       ${v.correo ? tarjetaCorreo(v.correo, v, on, e.momento === 1 && n === 1) : nothing}
       ${e.momento === 1 && n === 1 ? html`<p class="pista">Tu etiqueta: <b class=${e.etiquetas[0] ? 'calido' : 'frio'}>${clase(e.etiquetas[0])}</b>. Cada palabra útil se volvió una perilla.</p>` : nothing}
@@ -125,33 +130,32 @@ function izquierda(v: Vista, on: Manejadores) {
         <button class="btn etiqueta frio" @click=${() => on.accion({ t: 'etiquetar', spam: false })}><kbd>2</kbd> NO SPAM</button>
       </div>
       <p class="pista">Correo ${n + 1} de ${VISITANTE.length}. No hay nota: la máquina aprende lo que tú decidas.</p>` : nothing}
-      ${e.momento === 2 && n === VISITANTE.length && !e.otros ? html`<div class="lote">
+      ${ACTIVO && e.momento === 2 && n === VISITANTE.length && !e.otros ? html`<div class="lote">
         <p><b>40 correos más</b>, ya etiquetados por otras personas: 20 de spam y 20 legítimos.</p>
         <button class="btn primario" @click=${() => on.accion({ t: 'sumar-otros' })}>Sumar los 40 ejemplos</button>
       </div>` : nothing}
       ${e.otros ? html`<div class="lote hecho"><p><b>52 ejemplos</b> en total: tus 12 y los 40 de otras personas.</p></div>` : nothing}
-      ${n > 0 ? html`<div class="pila" aria-label="Ejemplos etiquetados">${v.correosBase.map((c) => html`<i class=${c.spam ? 'calido' : 'frio'} title=${`${c.asunto} · ${clase(c.spam)}`}></i>`)}</div>` : nothing}`;
+      ${n > 0 ? html`<p class="rot mono progreso">PROGRESO · ${v.ejemplos.length} ejemplos: <span class="calido">${v.spam} spam</span> · <span class="frio">${v.noSpam} no spam</span></p><div class="pila" aria-label="Ejemplos etiquetados">${v.correosBase.map((c) => html`<i class=${c.spam ? 'calido' : 'frio'} title=${`${c.asunto} · ${clase(c.spam)}`}></i>`)}</div>` : nothing}`;
   }
   if (e.momento === 3) {
     return html`
-      ${v.correo ? tarjetaCorreo(v.correo, v, on, v.revelada) : html`<div class="lote"><p>EVA arma un correo con piezas sueltas. Nadie lo ha clasificado: no tiene respuesta «correcta».</p>
+      ${v.correo ? tarjetaCorreo(v.correo, v, on, v.revelada) : !ACTIVO ? nothing : html`<div class="lote"><p>EVA arma un correo con piezas sueltas. Nadie lo ha clasificado: no tiene respuesta «correcta».</p>
         <button class="btn primario" @click=${() => on.accion({ t: 'desafio', semilla: Math.floor(Math.random() * 1e9) })}>Armar un correo nuevo</button></div>`}
-      ${v.correo && !v.revelada ? html`<div class="etiquetar tres" role="group" aria-label="Qué crees que dirá la máquina">
+      ${ACTIVO && v.correo && !v.revelada ? html`<div class="etiquetar tres" role="group" aria-label="Qué crees que dirá la máquina">
         <button class="btn etiqueta calido" @click=${() => on.accion({ t: 'anticipar', r: 'spam' })}><kbd>1</kbd> Dirá SPAM</button>
         <button class="btn etiqueta frio" @click=${() => on.accion({ t: 'anticipar', r: 'no' })}><kbd>2</kbd> Dirá NO SPAM</button>
         <button class="btn etiqueta" @click=${() => on.accion({ t: 'anticipar', r: 'nose' })}><kbd>3</kbd> No sé</button>
       </div>` : nothing}
       ${v.correo && v.revelada ? html`<p class="pista">Tu anticipo: <b>${e.anticipo === 'nose' ? 'no sé' : clase(e.anticipo === 'spam')}</b>.
-        <button class="enlace" @click=${() => on.accion({ t: 'desafio', semilla: Math.floor(Math.random() * 1e9) })}>Probar con otro correo</button></p>` : nothing}`;
+        ${ACTIVO ? html`<button class="enlace" @click=${() => on.accion({ t: 'desafio', semilla: Math.floor(Math.random() * 1e9) })}>Probar con otro correo</button>` : nothing}</p>` : nothing}`;
   }
   if (e.momento === 4 && v.correo && v.inferencia && v.inferenciaCompleta) {
     return html`${tarjetaCorreo(v.correo, v, on, true)}
-      <p class="pista">Toca una palabra del correo para tacharla.</p>
       ${cascada(v.inferencia, v.inferenciaCompleta)}`;
   }
   if (e.momento === 5) {
     return html`<div class="experimentos" role="group" aria-label="Formas de enseñar mal">
-        ${(Object.keys(EXPERIMENTOS) as IdExperimento[]).map((id, i) => html`<button class="exp ${e.experimento === id ? 'activo' : ''}" aria-pressed=${e.experimento === id} @click=${() => on.accion({ t: 'experimento', id })}>
+        ${(Object.keys(EXPERIMENTOS) as IdExperimento[]).map((id, i) => html`<button class="exp ${e.experimento === id ? 'activo' : ''}" aria-pressed=${e.experimento === id} ?disabled=${!ACTIVO} @click=${() => on.accion({ t: 'experimento', id })}>
           <kbd>${i + 1}</kbd><b>${EXPERIMENTOS[id].titulo}</b><span>${EXPERIMENTOS[id].que}</span></button>`)}
       </div>
       <p class="pista">Datos de entrenamiento ahora: <b class="calido">${v.spam} de spam</b> · <b class="frio">${v.noSpam} legítimos</b>.</p>
@@ -168,7 +172,7 @@ function izquierda(v: Vista, on: Manejadores) {
     ['Cambiamos su conducta cambiando los datos', e.experimento ? `«${EXPERIMENTOS[e.experimento].titulo}»: de ${v.medidaBase.aciertos} a ${v.alterada ? v.medida.aciertos : '…'} aciertos` : '—'],
   ];
   return html`<ol class="recorrido-objetos">${objetos.map(([t, d], i) => html`<li style=${`--i:${i}`}><b>${t}</b><span>${d}</span></li>`)}</ol>
-    ${e.cierre ? html`<p class="pista">Prototipo 01 terminado. El Prototipo 02, «Una máquina que genera lenguaje», llega en la siguiente entrega.</p>` : html`<div class="etiquetar" role="group">
+    ${!ACTIVO && !e.cierre ? nothing : e.cierre ? html`<p class="pista">Prototipo 01 terminado. El Prototipo 02, «Una máquina que genera lenguaje», llega en la siguiente entrega.</p>` : html`<div class="etiquetar" role="group">
       <button class="btn primario" @click=${() => on.accion({ t: 'cierre', dejar: 'restaurar' })}><kbd>1</kbd> Restaurar la máquina</button>
       <button class="btn" @click=${() => on.accion({ t: 'cierre', dejar: 'alterada' })}><kbd>2</kbd> Dejarla así</button>
     </div>`}`;
@@ -253,7 +257,6 @@ function muro(v: Vista, ui: Ui, on: Manejadores) {
   const detalle = ui.baldosa !== null ? EVALUACION[ui.baldosa] : null;
   const pd = ui.baldosa !== null ? v.medida.predicciones[ui.baldosa] : null;
   return html`<div class="muro-caja">
-    <p class="rot mono">MURO DE EVALUACIÓN · 40 correos que nunca usa para aprender</p>
     <div class="muro ${apagado ? 'apagado' : ''}">
       ${EVALUACION.map((c, i) => {
         const p = v.medida.predicciones[i];
@@ -283,24 +286,23 @@ function curvaAprendizaje(v: Vista) {
   </div>`;
 }
 
-function derecha(v: Vista, ui: Ui, on: Manejadores) {
+function salida(v: Vista) {
   const r = v.revelada ? v.inferencia : null;
+  return html`<div class="salida ${r ? (r.spam ? 'calido' : 'frio') : ''}" aria-live="polite">
+    <p class="salida-clase">${r ? clase(r.spam) : v.correo && !v.revelada && v.estado.momento === 3 ? '¿?' : v.ejemplos.length === 0 ? '50 / 50' : '—'}</p>
+    <div class="medidor"><span class="frio"></span><span class="calido"></span><i style=${`left:${(r ? r.p : 0.5) * 100}%`}></i></div>
+    <p class="medidor-pie mono"><span>NO SPAM</span><span>SPAM</span></p>
+    <p class="probabilidad"><b class="mono">${r ? pct(r.p) : v.ejemplos.length === 0 ? '50 %' : '—'}</b><span>probabilidad de spam, estimada para el correo en pantalla</span></p>
+  </div>`;
+}
+
+function medida(v: Vista, ui: Ui, on: Manejadores) {
   const m = v.medida;
   return html`
-    <div class="salida ${r ? (r.spam ? 'calido' : 'frio') : ''}" aria-live="polite">
-      <p class="rot mono">SALIDA · el correo en pantalla</p>
-      <p class="salida-clase">${r ? clase(r.spam) : v.correo && !v.revelada && v.estado.momento === 3 ? '¿?' : v.ejemplos.length === 0 ? '50 / 50' : '—'}</p>
-      <div class="medidor"><span class="frio"></span><span class="calido"></span><i style=${`left:${(r ? r.p : 0.5) * 100}%`}></i></div>
-      <p class="medidor-pie mono"><span>NO SPAM</span><b>${r ? `${pct(r.p)} de spam` : ' '}</b><span>SPAM</span></p>
-    </div>
-    <div class="instrumentos">
-      <div class="ins"><p class="rot mono">PROGRESO</p><b>${v.ejemplos.length}</b><span>ejemplos etiquetados<br>${v.spam} spam · ${v.noSpam} no spam</span></div>
-      <div class="ins"><p class="rot mono">PRECISIÓN</p><b>${v.ejemplos.length ? `${m.aciertos}/${m.total}` : '—'}</b><span>aciertos en el muro${v.ejemplos.length ? html`<br>${pct(m.aciertos / m.total)}` : nothing}</span></div>
-      <div class="ins"><p class="rot mono">PROBABILIDAD</p><b>${r ? pct(r.p) : '—'}</b><span>de spam, estimada para este correo</span></div>
-    </div>
-    ${v.alterada || (v.estado.momento >= 5 && v.estado.experimento) ? html`<div class="matrices">${matriz('Antes', v.medidaBase, true)}${matriz(v.alterada ? 'Ahora' : 'Restaurada', v.medida)}</div>` : nothing}
+    <p class="precision"><b class="mono">${v.ejemplos.length ? `${m.aciertos}/${m.total}` : '—'}</b><span>PRECISIÓN${v.ejemplos.length ? ` · ${pct(m.aciertos / m.total)}` : ''}<br>aciertos en correos que la máquina no usó para aprender</span></p>
+    ${v.estado.momento >= 5 && v.estado.experimento ? html`<div class="matrices">${matriz('Antes', v.medidaBase, true)}${matriz(v.alterada ? 'Ahora' : 'Restaurada', v.medida)}</div>` : nothing}
     ${muro(v, ui, on)}
-    ${v.estado.momento <= 3 && !v.alterada ? curvaAprendizaje(v) : nothing}
+    ${v.estado.otros && !v.alterada ? curvaAprendizaje(v) : nothing}
     ${ui.docente && v.ejemplos.length ? html`<p class="docente-nota mono">MODO DOCENTE · Con los mismos datos, Bayes ingenuo acierta ${v.aciertosBayes}/${m.total}; la regresión logística, ${m.aciertos}/${m.total}.</p>` : nothing}`;
 }
 
@@ -343,34 +345,47 @@ function inspector(v: Vista, ui: Ui, on: Manejadores) {
   </aside>`;
 }
 
-// ------------------------------------------------------------------ armazón
+// ------------------------------------------------------------------ armazón: la escena y su cámara
 
 export function app(v: Vista, ui: Ui, on: Manejadores) {
   const e = v.estado;
   const momento = MOMENTOS_P1[e.momento - 1];
+  const paso = ui.pasos[ui.paso];
+  const ultimo = ui.paso === ui.pasos.length - 1;
+  ACTIVO = ultimo;
   const seguir = puedeAvanzar(e);
-  const pestanas = ['Correo', 'Máquina', 'Medida'];
+  const foco = paso.foco;
+  const en = (...f: string[]) => (f.includes(foco) ? 'foco' : '');
   return html`
   <header class="cab">
     <a class="marca" href="./" aria-label="EVA Lab 001: Dentro de la máquina"><span class="eva-mini">${ISO}</span><span><b>EVA LAB 001</b><small>Dentro de la máquina</small></span></a>
     <nav class="hitos" aria-label="Momentos del prototipo 01">
-      <span class="hitos-t mono">01 · Una máquina que aprende</span>
       <ol>${MOMENTOS_P1.map((m, i) => {
         const alcanzable = ui.docente || i + 1 <= e.momento;
         return html`<li><button class=${i + 1 === e.momento ? 'actual' : i + 1 < e.momento ? 'hecho' : ''} ?disabled=${!alcanzable} aria-current=${i + 1 === e.momento ? 'step' : 'false'} title=${`${i + 1}. ${m.titulo}${i + 1 < e.momento ? ' (volver aquí)' : ''}`} @click=${() => on.irA(i + 1)}><span>${i + 1}</span></button></li>`;
       })}</ol>
-      <span class="hitos-t mono tenue">02 · Una máquina que genera lenguaje · pronto</span>
+      <span class="hitos-t"><b>${momento.titulo}</b>${ui.docente ? html`<small class="mono"> · ${momento.objetivo}</small>` : nothing}</span>
     </nav>
     <div class="cab-der">
-      <button class="chico" aria-pressed=${ui.inspector} @click=${() => on.ui({ inspector: !ui.inspector })}><kbd>I</kbd> Inspector</button>
+      <button class="chico" aria-pressed=${ui.historial} @click=${() => on.ui({ historial: !ui.historial, inspector: false })}><kbd>H</kbd> Historial</button>
+      <button class="chico" aria-pressed=${ui.inspector} @click=${() => on.ui({ inspector: !ui.inspector, historial: false })}><kbd>I</kbd> Inspector</button>
     </div>
   </header>
-  <main class="banco" data-momento=${e.momento} data-pestana=${ui.pestana}>
-    <div class="titulo-momento"><span class="mono">${e.momento} / ${MOMENTOS_P1.length}</span><h1>${momento.titulo}</h1>${ui.docente ? html`<p class="mono tenue">Objetivo: ${momento.objetivo}</p>` : nothing}</div>
-    <div class="pestanas-movil" role="tablist">${pestanas.map((t, i) => html`<button role="tab" aria-selected=${ui.pestana === i} @click=${() => on.ui({ pestana: i })}>${t}</button>`)}</div>
-    <section class="col col-izq" aria-label="Bandeja de entrada">${izquierda(v, on)}</section>
-    <section class="col col-centro" aria-label="La neurona">${neurona(v)}${curvaSigmoide(v)}</section>
-    <section class="col col-der" aria-label="Salida y medida">${derecha(v, ui, on)}</section>
+  <main class="escena" data-foco=${foco} data-momento=${e.momento}>
+    <div class="mundo ${foco === 'todo' ? 'todo' : ''}">
+      <section class="estacion e-correo ${en('correo')}" data-e="correo" aria-label="Bandeja de entrada">
+        <h2 class="est-t mono">${e.momento === 5 ? 'LOS DATOS' : e.momento === 6 ? 'EL RECORRIDO' : 'BANDEJA DE ENTRADA'}</h2>${izquierda(v, on)}
+      </section>
+      <section class="estacion e-maquina ${en('maquina', 'curva')}" data-e="maquina" aria-label="La neurona">
+        <h2 class="est-t mono">LA NEURONA</h2>
+        <div class="anillo-caja ${foco === 'curva' ? 'penumbra' : ''}">${neurona(v)}</div>
+        <div class="curva-caja ${e.momento >= 3 ? '' : 'oculta'} ${foco === 'maquina' ? 'penumbra' : ''}" data-e="curva"><p class="rot mono">DE LA SUMA A LA PROBABILIDAD</p>${curvaSigmoide(v)}</div>
+      </section>
+      <div class="columna">
+        <section class="estacion e-salida ${en('salida')}" data-e="salida" aria-label="Salida"><h2 class="est-t mono">SALIDA</h2>${salida(v)}</section>
+        <section class="estacion e-muro ${en('muro')} ${e.momento === 1 ? 'oculta' : ''}" data-e="muro" aria-label="Muro de evaluación"><h2 class="est-t mono">MURO DE EVALUACIÓN</h2>${medida(v, ui, on)}</section>
+      </div>
+    </div>
   </main>
   <footer class="eva-barra">
     <div class="eva-dice" data-pose=${ui.dicho.pose}>
@@ -378,14 +393,19 @@ export function app(v: Vista, ui: Ui, on: Manejadores) {
       <div class="eva-texto" aria-live="polite"><p>${ui.dicho.texto}</p>${ui.dicho.nota ? html`<p class="nota">${ui.dicho.nota}</p>` : nothing}</div>
     </div>
     <div class="transporte">
-      <p class="pide mono">${seguir || e.momento === 6 ? '' : momento.accion}</p>
-      <div class="botones"><button class="chico" ?disabled=${!v.estado.etiquetas.length} @click=${on.deshacer} title="Vuelve una acción atrás y recalcula todo"><kbd>R</kbd> Rebobinar</button>
-      <button class="chico" aria-pressed=${ui.historial} @click=${() => on.ui({ historial: !ui.historial })}><kbd>H</kbd> Historial</button>
-      <button class="chico" @click=${on.reiniciar}>Empezar de nuevo</button>
-      ${e.momento < MOMENTOS_P1.length ? html`<button class="btn primario seguir" ?disabled=${!seguir} @click=${() => on.accion({ t: 'avanzar' })}>Seguir <kbd>↵</kbd></button>` : nothing}</div>
+      <div class="botones">
+        <button class="chico redondo" ?disabled=${ui.paso === 0} aria-label="Paso anterior" title="Paso anterior (←)" @click=${() => on.paso(-1)}>←</button>
+        <span class="puntos" aria-label=${`Paso ${ui.paso + 1} de ${ui.pasos.length}`}>${ui.pasos.map((_, i) => html`<i class=${i === ui.paso ? 'actual' : i < ui.paso ? 'hecho' : ''}></i>`)}</span>
+        ${!ultimo ? html`<button class="btn primario seguir" @click=${() => on.paso(1)}>Seguir <kbd>↵</kbd></button>`
+          : seguir ? html`<button class="btn primario seguir" @click=${() => on.accion({ t: 'avanzar' })}>Siguiente momento <kbd>↵</kbd></button>`
+          : e.momento === MOMENTOS_P1.length && e.cierre ? html`<span class="te-toca mono">Fin del prototipo 01</span>`
+          : html`<span class="te-toca mono">Te toca a ti</span>`}
+      </div>
+      <button class="enlace menor" ?disabled=${!e.etiquetas.length} @click=${on.deshacer} title="Vuelve una acción atrás y recalcula todo">Rebobinar una acción</button>
     </div>
   </footer>
   ${ui.inspector ? inspector(v, ui, on) : nothing}
   ${ui.historial ? html`<aside class="historial" aria-label="Historial de EVA"><header><b>Lo que ha dicho EVA</b><button class="cerrar" aria-label="Cerrar el historial" @click=${() => on.ui({ historial: false })}>×</button></header>
-    <ol>${ui.dichos.map((d) => html`<li><span class="mono">${d.momento}</span><p>${d.texto}${d.nota ? html`<br><span class="tenue">${d.nota}</span>` : nothing}</p></li>`)}</ol></aside>` : nothing}`;
+    <ol>${ui.dichos.map((d) => html`<li><span class="mono">${d.momento}</span><p>${d.texto}${d.nota ? html`<br><span class="tenue">${d.nota}</span>` : nothing}</p></li>`)}</ol>
+    <footer><button class="chico" @click=${on.reiniciar}>Empezar el prototipo de nuevo</button></footer></aside>` : nothing}`;
 }

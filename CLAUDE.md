@@ -17,6 +17,12 @@ El plan maestro del Lab 001 (1-dic-2026, nueve fases) lo tiene el propietario; l
 
 ## Reglas
 
+- **Una cosa a la vez** (pedido del propietario, 1-dic-2026: «zoom en las secciones, que no se vea todo»). El banco
+  de pruebas es un «mundo» con estaciones (correo, neurona, curva, salida, muro) y una cámara que enfoca una sola
+  (`encuadrar` en `main.ts`: traslación y escala por CSS). El guion (`guion/p1.ts`) va por **pasos**: cada paso es una
+  frase de EVA con su `foco`; primero se explica, y los botones para actuar sólo aparecen en el último paso. Los
+  gráficos aparecen cuando EVA los presenta (muro desde el momento 2, curva desde el 3). No volver a un tablero con
+  todo a la vista.
 - **Nada se inventa en pantalla.** La vista sólo lee lo que calcula `p1/estado.ts` (`derivar`). EVA sólo dice
   cifras que entrega el estado; si cambias una frase del guion, corre las pruebas.
 - **El estado es el registro de acciones.** Lo único que se guarda (localStorage `eva-labs:001:p1:v1`) es la lista

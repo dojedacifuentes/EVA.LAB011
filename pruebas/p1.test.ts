@@ -9,7 +9,9 @@ import { type Accion, type Estado, MOMENTOS, derivar, inicial, puedeAvanzar, rec
 import { palabras } from '@nucleo/motores/texto';
 
 const aplicar = (acciones: Accion[]) => acciones.reduce(reducir, inicial());
-const dice = (e: Estado) => decir(MOMENTOS_P1[e.momento - 1].linea(derivar(e)));
+/** Todo lo que EVA dice en un estado: un texto por paso del guion. */
+const dice = (e: Estado) => MOMENTOS_P1[e.momento - 1].pasos(derivar(e)).map((p) => ({ ...decir(p), foco: p.foco, auto: p.auto }));
+const todo = (e: Estado) => dice(e).map((d) => `${d.texto} ${d.nota ?? ''}`).join(' ');
 const contar = (t: string) => t.split(/\s+/).filter(Boolean).length;
 
 /** Un recorrido completo con decisiones al azar (con semilla): etiquetas, anticipo, palabra tachada, experimento, cierre. */
@@ -35,16 +37,27 @@ describe('el guion de EVA', () => {
       let e = inicial();
       for (const a of [null, ...recorridoAlAzar(semilla)]) {
         if (a) e = reducir(e, a);
-        const d = dice(e);
-        expect(d.texto.length).toBeGreaterThan(10);
-        expect(d.texto + (d.nota ?? '')).not.toMatch(/[{}]|undefined|NaN/);
-        largo = Math.max(largo, contar(d.texto));
+        const pasos = dice(e);
+        expect(pasos.length).toBeGreaterThan(0);
+        // El último paso es donde el visitante actúa: nunca avanza solo.
+        expect(pasos[pasos.length - 1].auto).toBeUndefined();
+        for (const d of pasos) {
+          expect(d.texto.length).toBeGreaterThan(10);
+          expect(d.texto + (d.nota ?? '')).not.toMatch(/[{}]|undefined|NaN/);
+          largo = Math.max(largo, contar(d.texto));
+        }
       }
       expect(e.momento).toBe(MOMENTOS);
       expect(e.cierre).not.toBeNull();
     }
     // Las intervenciones son breves: la explicación larga vive en el inspector.
-    expect(largo).toBeLessThanOrEqual(40);
+    expect(largo).toBeLessThanOrEqual(30);
+  });
+  it('el recorrido empieza explicando el experimento en plano general, antes de pedir nada', () => {
+    const pasos = dice(inicial());
+    expect(pasos[0].foco).toBe('todo');
+    expect(pasos.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(pasos.map((p) => p.foco)).size).toBeGreaterThanOrEqual(4);
   });
   it('una frase que pide un dato que el estado no entrega es un error, no un número inventado', () => {
     expect(() => rellenar('{palabra} empujó {aporte}', { palabra: 'gratis' })).toThrow(/aporte/);
@@ -52,20 +65,20 @@ describe('el guion de EVA', () => {
   });
   it('si el visitante etiqueta distinto de la referencia, EVA lo dice sin llamarlo error de la máquina', () => {
     const e = aplicar([{ t: 'etiquetar', spam: true }, { t: 'avanzar' }, { t: 'etiquetar', spam: !VISITANTE[1].spam }]);
-    expect(dice(e).texto).toContain('En la referencia está al revés');
+    expect(todo(e)).toContain('En la referencia está al revés');
   });
   it('sólo dice «todo se parece a él» cuando es cierto', () => {
     const e = aplicar([{ t: 'etiquetar', spam: true }]);
     const v = derivar(e);
     expect(v.medida.predicciones.every((p) => p.spam)).toBe(true);
-    expect(dice(e).nota).toContain('marca los 40 correos de prueba como SPAM');
+    expect(todo(e)).toContain('a cualquier correo le diría SPAM');
   });
   it('las cifras que dice coinciden con las de la máquina', () => {
     const e = aplicar(recorridoHasta(6));
     const v = derivar(e);
     expect(v.alterada).toBe(true);
     const e5 = aplicar(recorridoHasta(6).slice(0, -1));
-    expect(dice(e5).texto).toContain(`de acertar ${v.medidaBase.aciertos} de 40 a ${v.medida.aciertos}`);
+    expect(todo(e5)).toContain(`Pasó de acertar ${v.medidaBase.aciertos} de 40 a ${v.medida.aciertos}`);
   });
 });
 

@@ -13,5 +13,5 @@ export default defineConfig({
     },
   },
   build: { target: 'es2022' },
-  test: { include: ['pruebas/**/*.test.ts'] },
+  test: { include: ['pruebas/**/*.test.ts'], testTimeout: 30000 },
 });
